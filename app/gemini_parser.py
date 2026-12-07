@@ -144,7 +144,7 @@ TABLES (including Russian Приложение / Прейскурант / Тар
 
 def parse_contract_with_gemini(pdf_bytes: bytes) -> List[Dict[str, Any]]:
     """
-    Parses a PDF contract using Gemini 2.5 Flash and returns a list of clauses.
+    Parses a PDF contract using the configured LLM and returns a list of clauses.
     """
     
     # Create the content part for the PDF
@@ -171,10 +171,10 @@ def parse_contract_with_gemini(pdf_bytes: bytes) -> List[Dict[str, Any]]:
             return clauses
             
         # Fallback if parsed is empty (unlikely with response_schema)
-        raise ValueError("Gemini returned empty response")
+        raise ValueError("LLM returned empty response")
         
     except Exception as e:
-        print(f"Error calling Gemini: {e}")
+        print(f"Error calling LLM: {e}")
         raise e
 
 from .schemas import ChangeLog, ChangeLogItem, AmendmentMetadata
@@ -244,12 +244,15 @@ def generate_change_log(original_clauses_json: List[Dict], amendment_pdf_bytes: 
                 raise ValueError("Unresolved amendment instructions: " + "; ".join(response.parsed.unresolved))
             if not response.parsed.changes and not response.parsed.no_changes_reason:
                 raise ValueError("Empty amendment change log without a reason")
+            for change in response.parsed.changes:
+                if not change.source_quote or not change.source_page:
+                    raise ValueError("Every extracted change requires source_quote and source_page")
             return response.parsed.changes
             
-        raise ValueError("Gemini returned empty response for amendment")
+        raise ValueError("LLM returned empty response for amendment")
 
     except Exception as e:
-        print(f"Error calling Gemini for Amendment: {e}")
+        print(f"Error calling LLM for Amendment: {e}")
         raise e
 
 METADATA_PROMPT = """

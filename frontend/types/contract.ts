@@ -1,8 +1,14 @@
+export interface TableData {
+    columns: { id: string; label: string }[];
+    rows: { id: string; cells: string[] }[];
+}
+
 export interface Clause {
     id: string;
     header: string;
     text: string;
     page_number: number;
+    table?: TableData | null;
     type?: 'added' | 'modified';
     side_letter_affected?: boolean;
     side_letter_text?: string;
@@ -24,6 +30,7 @@ export interface DeletedClause {
     header: string;
     text: string;
     deleted_by: number | null;
+    table?: TableData | null;
 }
 
 export interface Contract {
@@ -59,12 +66,13 @@ export interface ContractListItem {
 
 export interface ClauseVersion {
     timestamp: string;
-    action: 'REPLACE' | 'DELETE' | 'SIDE_LETTER_TAG' | 'ORIGINAL';
+    action: 'REPLACE' | 'REPLACE_TEXT' | 'INSERT_CLAUSE' | 'DELETE' | 'SIDE_LETTER_TAG' | 'ORIGINAL' | 'UPDATE_TABLE_CELL' | 'INSERT_TABLE_ROW' | 'DELETE_TABLE_ROW' | 'INSERT_TABLE_COLUMN' | 'DELETE_TABLE_COLUMN' | 'REPLACE_TABLE';
     text: string;
     amendment?: {
         filename: string;
         description: string;
-        date: string;
+        file_path?: string | null;
+        date: string | null;
     };
     metadata?: {
         affected_by?: string;
@@ -72,6 +80,11 @@ export interface ClauseVersion {
         deletion_clause_text?: string;
         original_header?: string;
         original_id?: string;
+        table?: TableData | null;
+        previous_table?: TableData | null;
+        source_page?: number | null;
+        source_quote?: string | null;
+        operation?: Record<string, unknown>;
         [key: string]: any;
     };
 }
