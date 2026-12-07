@@ -1,5 +1,5 @@
 from .llm import PDFPart, LLMConfig, generate as _gemini_generate_with_retry
-from .table_ops import sync_table_text, validate_original_tables
+from .table_ops import sync_table_text, materialize_original_tables, resolve_source_table
 import os
 import json
 import time
@@ -135,7 +135,7 @@ SYSTEM_PROMPT += """
 TABLES (including Russian Приложение / Прейскурант / Тарифы):
 - Preserve every table as its own clause in document order, with a unique ID, header/caption and page_number.
 - The table field must contain columns [{id,label}] and rows [{id,cells}]. All cells are exact strings; preserve currency, decimals, blanks and line breaks. Do not normalize numbers.
-- If PDF evidence supplies detected_tables, use each provided table ID EXACTLY as the clause ID, first grid row as column labels, all later grid rows as rows in the same order. No omission, duplication or changes to grid cells. For other visible tables use unique IDs such as annex_2_table_1.
+- If PDF evidence supplies detected_tables, output exactly one placeholder clause per detected table, using its provided ID EXACTLY as the clause ID. Include its caption/annex in header, text="", page_number, and omit table (or set table=null). The engine copies the entire grid directly from PDF evidence; never transcribe it again. For other visible tables (e.g. scanned images without native grids), return the full structured table with a unique ID such as annex_2_table_1.
 - Assign stable unique ASCII column IDs (c1, c2...) and row IDs (r1, r2...). Keep cells in column order. The text field of a table clause is empty; do not duplicate table content in ordinary clauses.
 - Include table captions and appendix identity in the header, e.g. "Приложение № 2 — Прейскурант".
 - Do not translate any legal content. Preserve Russian, English or other original language exactly.
@@ -167,7 +167,7 @@ def parse_contract_with_gemini(pdf_bytes: bytes) -> List[Dict[str, Any]]:
             # Convert Pydantic models to list of dicts to maintain compatibility
             # with the rest of the app which expects list of dicts
             clauses = [sync_table_text(clause.model_dump(exclude_none=True)) for clause in response.parsed.clauses]
-            validate_original_tables(clauses, response.pdf_grids)
+            materialize_original_tables(clauses, response.pdf_grids)
             return clauses
             
         # Fallback if parsed is empty (unlikely with response_schema)
@@ -192,7 +192,7 @@ Operations:
 - REPLACE_TEXT: replace exactly one occurrence of old_text in an ordinary clause with new_text.
 - INSERT_CLAUSE: target an existing anchor clause ID, supply new_clause with a new unique ID,
   header, text, page_number and optional table; insert_before=true inserts before the anchor.
-  Use this also to insert a new table, with a structured table and empty text.
+  Use this also to insert a new table, with a structured table and empty text. If the table is a detected native grid in the amendment, set source_table_id to its detected ID, omit new_clause.table, and the engine copies it.
 - DELETE: remove the specified clause or entire table; preserve deletion_clause_text.
 - SIDE_LETTER_TAG: preserve the entire conditional exception or waiver in side_letter_text.
 - UPDATE_TABLE_CELL: target a table clause ID, exact row_id and column_id,
@@ -203,7 +203,7 @@ Operations:
 - INSERT_TABLE_COLUMN: supply column {id,label}, column_values in current row order,
   optional zero-based position; omitted means append.
 - DELETE_TABLE_COLUMN: exact column_id and expected_cells (the column values in current row order).
-- REPLACE_TABLE: supply the complete new table (columns and rows).
+- REPLACE_TABLE: if the new table exists as a detected native grid in the amendment, provide source_table_id using the exact detected ID and omit table. The engine copies all cells directly. Otherwise supply the complete new table (columns and rows).
   Use only if the amendment expressly replaces the entire table. Preserve unchanged IDs where possible.
 
 For every operation include source_page (1-based page of amendment) and source_quote
@@ -247,7 +247,7 @@ def generate_change_log(original_clauses_json: List[Dict], amendment_pdf_bytes: 
             for change in response.parsed.changes:
                 if not change.source_quote or not change.source_page:
                     raise ValueError("Every extracted change requires source_quote and source_page")
-            return response.parsed.changes
+            return [resolve_source_table(change, response.pdf_grids) for change in response.parsed.changes]
             
         raise ValueError("LLM returned empty response for amendment")
 

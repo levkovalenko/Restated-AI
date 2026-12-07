@@ -109,7 +109,7 @@ Run automated tests (no API key or live model needed):
     python -m pytest -q
     cd frontend && npm ci && npx tsc --noEmit
 
-- Native grid extraction uses the first row as headers. Detected grids must be represented exactly in the parsed contract; merged cells are flattened and page-spanning tables may become separate table objects. Complex unruled/multi-level tables and scans need evaluation.
+- Native grid extraction uses the first row as headers. The LLM locates detected grids and supplies captions; native grid cells are transferred directly, without LLM transcription. Detected grids cannot be silently omitted. For complete table replacement or insertion from an amendment, source_table_id points to the exact native PDF grid and copies all cells. Merged cells are flattened and page-spanning tables may become separate table objects. Complex unruled/multi-level tables and scans need evaluation.
 - The model chooses the semantic target and proposed replacement. The engine validates structural consistency, not legal interpretation or truth of the cited quotation. Verify source evidence before relying on an edition.
 - In this release only PDFs are supported, not separate XLSX/DOCX annex imports. Combine original appendices into the base PDF and each amendment's annexes into that amendment PDF.
 - Documents effective in the future or earlier than already applied amendments are rejected rather than corrupting the current edition. Reimport the original and the complete sorted set for older amendments. Full as-of-date replay, retroactivity, revocation of previous amendments and priority resolution remain out of scope.

@@ -28,18 +28,62 @@ def sync_table_text(clause: dict) -> dict:
     return clause
 
 
-def validate_original_tables(clauses: list[dict], grids: dict):
-    """All detected grids must survive parsing, without changed cells."""
+def grid_to_table(grid: list[list[str]]) -> TableData:
+    """Materialize an extracted grid without requiring the LLM to copy its cells."""
+    if not grid or not grid[0]:
+        raise ValueError("Empty PDF table grid")
+    return TableData(
+        columns=[{"id": f"c{i}", "label": label} for i, label in enumerate(grid[0], 1)],
+        rows=[{"id": f"r{i}", "cells": cells} for i, cells in enumerate(grid[1:], 1)],
+    )
+
+
+def _assert_matches_grid(table: TableData, grid: list[list[str]], table_id: str):
+    actual = [[column.label for column in table.columns]]
+    actual.extend(row.cells for row in table.rows)
+    if actual != grid:
+        raise ValueError(f"Extracted cells do not match PDF evidence for {table_id}")
+
+
+def materialize_original_tables(clauses: list[dict], grids: dict):
+    """The model locates/captions detected grids; the engine supplies their exact cells."""
     by_id = {c["id"]: c for c in clauses}
     for table_id, grid in grids.items():
         clause = by_id.get(table_id)
-        if not clause or clause.get("table") is None:
+        if clause is None:
             raise ValueError(f"Detected PDF table {table_id} was omitted")
-        table = clause["table"]
-        actual = [[c["label"] for c in table["columns"]]]
-        actual.extend(r["cells"] for r in table["rows"])
-        if actual != grid:
-            raise ValueError(f"Extracted cells do not match PDF evidence for {table_id}")
+        if clause.get("table") is not None:
+            _assert_matches_grid(TableData.model_validate(clause["table"]), grid, table_id)
+        elif clause.get("text", "").strip():
+            raise ValueError(f"Table placeholder {table_id} must have empty text")
+        clause["table"] = grid_to_table(grid).model_dump()
+        clause["page_number"] = int(table_id.split("_")[1][1:])
+        sync_table_text(clause)
+
+
+def resolve_source_table(item: ChangeLogItem, grids: dict) -> ChangeLogItem:
+    """Copy an amendment's complete native PDF table by evidence ID, not via LLM transcription."""
+    if item.source_table_id is None:
+        return item
+    table_id = item.source_table_id
+    if table_id not in grids:
+        raise ValueError(f"Unknown amendment source table {table_id}")
+    grid = grids[table_id]
+    table = grid_to_table(grid)
+    if item.action == A.REPLACE_TABLE:
+        if item.table is not None:
+            _assert_matches_grid(item.table, grid, table_id)
+        return item.model_copy(update={"table": table})
+    if item.action == A.INSERT_CLAUSE:
+        if item.new_clause is None:
+            raise ValueError("Source table insertion requires new_clause")
+        if item.new_clause.table is not None:
+            _assert_matches_grid(item.new_clause.table, grid, table_id)
+        elif item.new_clause.text.strip():
+            raise ValueError("New table placeholder must have empty text")
+        clause = item.new_clause.model_copy(update={"table": table})
+        return item.model_copy(update={"new_clause": clause})
+    raise ValueError("source_table_id is only valid for REPLACE_TABLE or INSERT_CLAUSE")
 
 
 def _index(items: list[dict], target: str | None, kind: str) -> int:

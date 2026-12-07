@@ -73,6 +73,7 @@ class ChangeLogItem(BaseModel):
     side_letter_text: Optional[str] = None
     deletion_clause_text: Optional[str] = None
     source_quote: Optional[str] = None
+    source_table_id: Optional[str] = None  # native grid ID in the amendment PDF
     source_page: Optional[int] = Field(default=None, ge=1)
     new_clause: Optional[Clause] = None
     insert_before: bool = False

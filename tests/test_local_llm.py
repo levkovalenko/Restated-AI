@@ -116,3 +116,53 @@ def test_unresolved_amendment_is_rejected(local_endpoint):
     local_endpoint({"changes": [], "unresolved": ["Unknown target table"]})
     with pytest.raises(ValueError, match="Unresolved amendment"):
         generate_change_log([], make_pdf())
+
+
+def test_original_table_hydrates_from_grid_without_transcription(local_endpoint):
+    local_endpoint({"clauses": [
+        {"id": "table_p1_t1", "header": "Annex 2", "text": "", "page_number": 1}
+    ]})
+    clauses = parse_contract_with_gemini(make_pdf())
+    assert clauses[0]["table"]["columns"][1] == {"id": "c2", "label": "Price"}
+    assert clauses[0]["table"]["rows"][1] == {"id": "r2", "cells": ["Capital", "150000"]}
+
+
+def test_replacement_table_hydrates_from_amendment_grid(local_endpoint):
+    local_endpoint({
+        "changes": [{
+            "action": "REPLACE_TABLE", "target_clause_id": "annex_2_table",
+            "source_quote": "Replace Annex 2", "source_page": 1,
+            "source_table_id": "table_p1_t1",
+        }],
+        "unresolved": [],
+    })
+    changes = generate_change_log([], make_pdf())
+    assert changes[0].table.rows[0].cells == ["Depot", "85000"]
+    assert changes[0].source_table_id == "table_p1_t1"
+
+
+def test_insertion_table_hydrates_from_amendment_grid(local_endpoint):
+    local_endpoint({
+        "changes": [{
+            "action": "INSERT_CLAUSE", "target_clause_id": "c1",
+            "source_quote": "Add Annex 2", "source_page": 1,
+            "source_table_id": "table_p1_t1",
+            "new_clause": {"id": "annex_2_table", "header": "Annex 2", "text": "", "page_number": 1},
+        }],
+        "unresolved": [],
+    })
+    changes = generate_change_log([], make_pdf())
+    assert changes[0].new_clause.table.rows[1].cells == ["Capital", "150000"]
+
+
+def test_nonexistent_amendment_source_grid_fails(local_endpoint):
+    local_endpoint({
+        "changes": [{
+            "action": "REPLACE_TABLE", "target_clause_id": "annex_2_table",
+            "source_quote": "Replace Annex 2", "source_page": 1,
+            "source_table_id": "table_p99_t1",
+        }],
+        "unresolved": [],
+    })
+    with pytest.raises(ValueError, match="Unknown amendment source table"):
+        generate_change_log([], make_pdf())
