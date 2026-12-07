@@ -2,7 +2,7 @@ import type { TableData } from '@/types/contract';
 
 export default function ContractTable({ table, highlight }: {
     table: TableData;
-    highlight?: { row_id?: unknown; column_id?: unknown };
+    highlight?: Record<string, unknown>;
 }) {
     return (
         <div className="overflow-x-auto my-2">

@@ -1,0 +1,29 @@
+services:
+  backend:
+    build: .
+    env_file: .env
+    environment:
+      DATABASE_URL: sqlite:////data/contracts.db
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    ports:
+      - "127.0.0.1:8000:8000"
+    volumes:
+      - restated-db:/data
+      - restated-uploads:/app/app/static/uploads
+    restart: unless-stopped
+  frontend:
+    build:
+      context: frontend
+      args:
+        NEXT_PUBLIC_API_URL: http://localhost:8000
+    environment:
+      NEXT_TELEMETRY_DISABLED: "1"
+    ports:
+      - "127.0.0.1:3000:3000"
+    depends_on:
+      - backend
+    restart: unless-stopped
+volumes:
+  restated-db:
+  restated-uploads:
