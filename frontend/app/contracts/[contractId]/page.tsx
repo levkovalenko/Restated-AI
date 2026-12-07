@@ -1,5 +1,7 @@
 'use client';
 
+import ContractTable from '@/components/ContractTable';
+
 import { useEffect, useState, useMemo } from 'react';
 import { useParams } from 'next/navigation';
 import Link from 'next/link';
@@ -122,6 +124,7 @@ export default function ContractPage() {
             id: deletedClause.id,
             header: deletedClause.header,
             text: deletedClause.text,
+            table: deletedClause.table,
             page_number: 0,
             type: 'modified'
         };
@@ -395,6 +398,14 @@ export default function ContractPage() {
                                     }
 
                                     const clause = item.clause as Clause;
+                                    if (clause.table) {
+                                        return (
+                                            <div key={clause.id} className={'p-4 rounded cursor-pointer ' + getClauseStyle(clause)} onClick={() => handleClauseClick(clause)}>
+                                                <p className="font-semibold text-neutral-900 mb-2">{clause.header}</p>
+                                                <ContractTable table={clause.table} />
+                                            </div>
+                                        );
+                                    }
                                     // Find original index in contract.clauses for parent header check
                                     const clauseIndex = contract.clauses.indexOf(clause);
 

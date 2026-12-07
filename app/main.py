@@ -127,7 +127,7 @@ async def upload_contracts(files: List[UploadFile] = File(...), db: Session = De
          
     return results
 
-from .amendment import apply_amendment, process_batch_amendments
+from .amendment import apply_amendment, process_batch_amendments, ContractNotFound
 
 @app.post("/contracts/{contract_id}/amend") # Keep same URL for ease but handle list
 async def amend_contract(contract_id: int, files: List[UploadFile] = File(...), db: Session = Depends(get_db)):
@@ -163,8 +163,10 @@ async def amend_contract(contract_id: int, files: List[UploadFile] = File(...), 
                 "history": summary['history']
             }
         }
-    except ValueError as e:
+    except ContractNotFound as e:
         raise HTTPException(status_code=404, detail=str(e))
+    except ValueError as e:
+        raise HTTPException(status_code=422, detail=str(e))
     except Exception as e:
         print(f"Error: {e}")
         raise HTTPException(status_code=500, detail=str(e))
@@ -234,7 +236,9 @@ def get_contract(contract_id: int, db: Session = Depends(get_db)):
                     break
 
             # Set type based on actions
-            if any(v.action == 'REPLACE' for v in versions):
+            if any(v.action == 'INSERT_CLAUSE' for v in versions):
+                clause_copy['type'] = 'added'
+            if any(v.action in {'REPLACE', 'REPLACE_TEXT', 'UPDATE_TABLE_CELL', 'INSERT_TABLE_ROW', 'DELETE_TABLE_ROW', 'INSERT_TABLE_COLUMN', 'DELETE_TABLE_COLUMN', 'REPLACE_TABLE'} for v in versions):
                 clause_copy['type'] = 'modified'
 
         clause_copy['side_letter_affected'] = side_letter_affected
@@ -265,7 +269,8 @@ def get_contract(contract_id: int, db: Session = Depends(get_db)):
                 "id": v.clause_id,
                 "header": original_header,
                 "text": v.text,
-                "deleted_by": v.amendment_id
+                "deleted_by": v.amendment_id,
+                "table": (v.change_metadata or {}).get("previous_table")
             })
     
     # Build source documents list
@@ -325,7 +330,7 @@ def get_clause_history(contract_id: int, clause_id: str, db: Session = Depends(g
     versions = db.query(ClauseVersion).filter(
         ClauseVersion.contract_id == contract_id,
         ClauseVersion.clause_id == clause_id
-    ).order_by(ClauseVersion.timestamp).all()
+    ).order_by(ClauseVersion.id).all()
 
     # If clause is not in current clauses and has no versions, nothing to show
     if not original_clause and not versions:
@@ -334,37 +339,28 @@ def get_clause_history(contract_id: int, clause_id: str, db: Session = Depends(g
     # Build version history starting with original
     history = []
 
-    # Determine original text by tracing back through version history.
-    # contract.clauses stores the CURRENT (amended) state, not the original.
-    # The earliest ClauseVersion with a REPLACE action stores "previous_text"
-    # in its change_metadata — that is the text before that amendment was applied.
-    original_text = ''
-    if versions:
-        for v in versions:
-            if v.action == 'REPLACE' and v.change_metadata and v.change_metadata.get('previous_text'):
-                original_text = v.change_metadata['previous_text']
-                break
-            elif v.action == 'DELETE' and v.text:
-                original_text = v.text
-                break
-        if not original_text:
-            original_text = versions[0].text
-    elif original_clause:
-        # Clause was never amended — current text IS the original
-        original_text = original_clause.get('text', '')
-
-    # Add original clause as first version
-    history.append({
-        "timestamp": contract.amendments[0].upload_timestamp if contract.amendments else None,
-        "action": "ORIGINAL",
-        "text": original_text,
-        "amendment": {
-            "filename": contract.filename,
-            "description": "Original Agreement",
-            "date": None
-        },
-        "metadata": None
-    })
+    # The first edit stores the pre-edit snapshot, including the complete table.
+    # An inserted clause has no original version.
+    if not versions or versions[0].action != "INSERT_CLAUSE":
+        first_metadata = (versions[0].change_metadata or {}) if versions else {}
+        original_text = first_metadata.get("previous_text")
+        if original_text is None:
+            original_text = versions[0].text if versions else original_clause.get("text", "")
+        original_table = first_metadata.get("previous_table")
+        if not versions and original_clause:
+            original_table = original_clause.get("table")
+        history.append({
+            "timestamp": contract.original_date,
+            "action": "ORIGINAL",
+            "text": original_text,
+            "amendment": {
+                "filename": contract.filename,
+                "file_path": contract.file_path,
+                "description": "Original Agreement",
+                "date": contract.original_date,
+            },
+            "metadata": {"table": original_table} if original_table else None,
+        })
 
     # Then add all amendment versions in chronological order (including DELETE)
     for version in versions:
@@ -376,6 +372,7 @@ def get_clause_history(contract_id: int, clause_id: str, db: Session = Depends(g
             if amendment:
                 amendment_info = {
                     "filename": amendment.filename,
+                    "file_path": amendment.file_path,
                     "description": amendment.description,
                     "date": amendment.upload_timestamp
                 }
@@ -460,7 +457,9 @@ async def generate_restated(
     
     if amendments:
         # Validate 
-        valid_amendments = [f for f in amendments if f.filename.endswith(".pdf")]
+        if any(not f.filename.lower().endswith(".pdf") for f in amendments):
+            raise HTTPException(status_code=400, detail="All amendments must be PDFs")
+        valid_amendments = amendments
         
         if valid_amendments:
              try:
@@ -503,7 +502,7 @@ async def generate_restated(
                  
              except Exception as e:
                  print(f"Amendment processing error: {e}")
-                 raise HTTPException(status_code=500, detail=f"Failed to apply amendments: {str(e)}")
+                 raise HTTPException(status_code=422 if isinstance(e, ValueError) else 500, detail=f"Failed to apply amendments: {str(e)}")
 
     # --- Step 3: Return Result ---
     return {
@@ -517,6 +516,15 @@ async def generate_restated(
 from .export import generate_pdf_export
 from fastapi import Response
 
+def _pdf_download_header(filename: str) -> str:
+    from urllib.parse import quote
+    # Header values are Latin-1. Keep the existing ASCII form where safe.
+    name = "restated_" + filename.replace("\\", "_").replace("/", "_")
+    if name.isascii() and all(32 <= ord(ch) < 127 for ch in name) and '"' not in name:
+        return f'attachment; filename="{name}"'
+    return "attachment; filename*=UTF-8''" + quote(name, safe="")
+
+
 @app.get("/contracts/{contract_id}/export")
 async def export_contract(contract_id: int, db: Session = Depends(get_db)):
     contract = db.query(ContractModel).filter(ContractModel.id == contract_id).first()
@@ -528,7 +536,7 @@ async def export_contract(contract_id: int, db: Session = Depends(get_db)):
     return Response(
         content=pdf_bytes, 
         media_type="application/pdf", 
-        headers={"Content-Disposition": f'attachment; filename="restated_{contract.filename}"'}
+        headers={"Content-Disposition": _pdf_download_header(contract.filename)}
     )
 
 @app.get("/files/{filename:path}")

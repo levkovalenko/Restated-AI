@@ -63,7 +63,8 @@ export async function amendContract(contractId: number, files: File[]): Promise<
     });
 
     if (!response.ok) {
-        throw new Error('Failed to amend contract');
+        const error = await response.json().catch(() => ({}));
+        throw new Error(typeof error.detail === 'string' ? error.detail : 'Failed to amend contract');
     }
 
     return response.json();

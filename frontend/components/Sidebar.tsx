@@ -4,6 +4,7 @@ import { useEffect, useState, useMemo } from 'react';
 import { ClauseHistory, Clause } from '@/types/contract';
 import { fetchClauseHistory } from '@/lib/api';
 import PDFViewerModal from './PDFViewerModal';
+import ContractTable from './ContractTable';
 
 interface SidebarProps {
     isOpen: boolean;
@@ -35,8 +36,9 @@ export default function Sidebar({ isOpen, onClose, contractId, clauseId, clause 
         }
     }, [isOpen, contractId, clauseId]);
 
-    const handleViewDocument = (filename: string) => {
-        setSelectedPdfUrl(`${API_BASE_URL}/files/${filename}`);
+    const handleViewDocument = (filename: string, filePath?: string | null) => {
+        const path = (filePath || filename).replace(/^static\/uploads\//, '');
+        setSelectedPdfUrl(API_BASE_URL + '/files/' + encodeURIComponent(path));
         setSelectedPdfFilename(filename);
         setPdfViewerOpen(true);
     };
@@ -70,7 +72,7 @@ export default function Sidebar({ isOpen, onClose, contractId, clauseId, clause 
             case 'REPLACE': return { text: 'AMENDED', color: 'bg-red-500 text-white' };
             case 'DELETE': return { text: 'ELIMINATED', color: 'bg-green-500 text-white' };
             case 'SIDE_LETTER_TAG': return { text: 'SIDE LETTER', color: 'bg-purple-500 text-white' };
-            default: return null;
+            default: return { text: action.replace(/_/g, ' '), color: 'bg-blue-600 text-white' };
         }
     };
 
@@ -115,14 +117,12 @@ export default function Sidebar({ isOpen, onClose, contractId, clauseId, clause 
                                         </span>
                                     </div>
                                     <h3 className="font-bold text-gray-900 mb-2 pr-24">{clause.header}</h3>
-                                    <p className="text-sm text-gray-700 leading-relaxed whitespace-pre-wrap text-justify">
-                                        {clause.text}
-                                    </p>
+                                    {clause.table ? <ContractTable table={clause.table} /> : <p className="text-sm text-gray-700 leading-relaxed whitespace-pre-wrap text-justify">{clause.text}</p>}
                                 </div>
                             ) : (
                                 // Active clause: check if it's ORIGINAL (never amended) or AMENDED/SIDE LETTER
                                 (() => {
-                                    const isOriginal = history.versions.length === 1; // Only has ORIGINAL version
+                                    const isOriginal = history.versions.length === 1 && history.versions[0].action === 'ORIGINAL'; // Only has ORIGINAL version
                                     const borderColor = isOriginal ? 'border-gray-300' : (clause.side_letter_affected ? 'border-purple-400' : 'border-red-400');
                                     const badgeColor = isOriginal ? 'bg-black' : (clause.side_letter_affected ? 'bg-purple-500' : 'bg-red-500');
                                     const badgeText = isOriginal ? 'ORIGINAL' : (clause.side_letter_affected ? 'SIDE LETTER' : 'AMENDED');
@@ -135,9 +135,7 @@ export default function Sidebar({ isOpen, onClose, contractId, clauseId, clause 
                                                 </span>
                                             </div>
                                             <h3 className="font-bold text-gray-900 mb-2 pr-24">{clause.header}</h3>
-                                            <p className="text-sm text-gray-700 leading-relaxed whitespace-pre-wrap text-justify">
-                                                {clause.text}
-                                            </p>
+                                            {clause.table ? <ContractTable table={clause.table} /> : <p className="text-sm text-gray-700 leading-relaxed whitespace-pre-wrap text-justify">{clause.text}</p>}
                                         </div>
                                     );
                                 })()
@@ -245,11 +243,25 @@ export default function Sidebar({ isOpen, onClose, contractId, clauseId, clause 
                                                         <div className="text-sm text-gray-700 leading-relaxed whitespace-pre-wrap text-justify">
                                                             {version.metadata.deletion_clause_text}
                                                         </div>
+                                                    ) : version.metadata?.table ? (
+                                                        <ContractTable table={version.metadata.table} highlight={version.metadata.operation} />
                                                     ) : version.text ? (
                                                         <div className="text-sm text-gray-700 leading-relaxed whitespace-pre-wrap text-justify">
                                                             {version.text}
                                                         </div>
                                                     ) : null}
+                                                    {version.metadata?.source_quote && (
+                                                        <div className="mt-3 border-t border-gray-200 pt-2 text-xs">
+                                                            <p className="font-semibold">Source — page {version.metadata.source_page || '?'}</p>
+                                                            <p className="whitespace-pre-wrap">{version.metadata.source_quote}</p>
+                                                        </div>
+                                                    )}
+                                                    {version.metadata?.previous_table && version.metadata?.table && (
+                                                        <details className="mt-2 text-xs">
+                                                            <summary className="cursor-pointer">Previous table</summary>
+                                                            <ContractTable table={version.metadata.previous_table} highlight={version.metadata.operation} />
+                                                        </details>
+                                                    )}
                                                 </div>
                                             </div>
                                         </div>
@@ -268,7 +280,7 @@ export default function Sidebar({ isOpen, onClose, contractId, clauseId, clause 
                             {history.versions.map((v, idx) => v.amendment && (
                                 <button
                                     key={idx}
-                                    onClick={() => handleViewDocument(v.amendment!.filename)}
+                                    onClick={() => handleViewDocument(v.amendment!.filename, v.amendment!.file_path)}
                                     className="flex items-center gap-2 text-sm text-gray-700 hover:text-blue-600 hover:bg-blue-50 p-2 rounded transition-colors w-full text-left"
                                 >
                                     <span>📝</span>
