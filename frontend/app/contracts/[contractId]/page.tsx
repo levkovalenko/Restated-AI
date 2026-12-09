@@ -226,6 +226,13 @@ export default function ContractPage() {
 
     return (
         <div className="min-h-screen bg-neutral-100/40">
+            {contract.clauses.some(clause => clause.extraction_status === 'ocr_only') && (
+                <div role="alert" className="bg-amber-50 border-b border-amber-200 px-6 py-4 text-amber-900">
+                    Some pages could not be structured by AI and were preserved as OCR text.
+                    Entries marked “OCR text (review required)” must be checked against the original PDF,
+                    especially tables and numbers.
+                </div>
+            )}
             {/* Header / Toolbar */}
             <header className="bg-white/80 backdrop-blur-sm border-b border-neutral-200/60 sticky top-0 z-30 shadow-sm">
                 <div className="max-w-screen-2xl mx-auto px-6 py-4 flex items-center justify-between">

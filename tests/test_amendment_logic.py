@@ -7,6 +7,18 @@ from unittest.mock import patch
 from app.models import ContractModel, ClauseVersion
 from app.amendment import apply_amendment
 from app.schemas import ChangeLogItem, ChangeLogAction
+import pytest
+
+
+def test_empty_amendment_does_not_create_an_applied_record(db):
+    contract = ContractModel(filename="original.pdf", clauses=[])
+    db.add(contract)
+    db.commit()
+    with patch("app.amendment.generate_change_log", return_value=[]):
+        with pytest.raises(ValueError, match="No applicable"):
+            apply_amendment(contract.id, b"pdf", db)
+    db.refresh(contract)
+    assert not contract.amendments
 
 
 def test_replace_amendment(db):

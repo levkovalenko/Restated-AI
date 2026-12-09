@@ -6,6 +6,7 @@ from fastapi import FastAPI, UploadFile, File, Depends, HTTPException
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse
 from fastapi.middleware.cors import CORSMiddleware
+from starlette.concurrency import run_in_threadpool
 from sqlalchemy.orm import Session
 from .database import engine, Base, get_db
 from .models import ContractModel, ClauseVersion, Amendment
@@ -16,6 +17,12 @@ import uvicorn
 Base.metadata.create_all(bind=engine)
 
 app = FastAPI(title="Computable Contract Parser")
+
+
+@app.get("/health")
+def health():
+    """Check application availability without calling the LLM service."""
+    return {"status": "ok"}
 
 # CORS configuration for Next.js frontend
 cors_origins = os.getenv("CORS_ORIGINS", "http://localhost:3000").split(",")
@@ -71,13 +78,13 @@ async def upload_contracts(files: List[UploadFile] = File(...), db: Session = De
             with open(file_path, "wb") as f:
                 f.write(pdf_bytes)
             
-            clauses = parse_contract_with_gemini(pdf_bytes)
+            clauses = await run_in_threadpool(parse_contract_with_gemini, pdf_bytes)
             
             # Extract metadata for dashboard
             from .gemini_parser import extract_parties_from_clauses, extract_contract_title, extract_original_date, generate_bullet_summary
-            parties = extract_parties_from_clauses(clauses)
-            agreement_type = extract_contract_title(clauses)
-            original_date = extract_original_date(clauses)
+            parties = await run_in_threadpool(extract_parties_from_clauses, clauses)
+            agreement_type = await run_in_threadpool(extract_contract_title, clauses)
+            original_date = await run_in_threadpool(extract_original_date, clauses)
             
             # Store relative path from app root
             relative_path = str(file_path.relative_to(Path("app")))
@@ -95,7 +102,7 @@ async def upload_contracts(files: List[UploadFile] = File(...), db: Session = De
             # If no amendments will be added yet, but we want a summary for the first card
             # we can generate a basic one now. But the user said "during amendment flow".
             # However, for a better UX, Let's generate a basic 3-bullet summary now too.
-            db_contract.bullet_summary = generate_bullet_summary(clauses, [], parties)
+            db_contract.bullet_summary = await run_in_threadpool(generate_bullet_summary, clauses, [], parties)
             
             db.add(db_contract)
             db.commit()
@@ -113,6 +120,7 @@ async def upload_contracts(files: List[UploadFile] = File(...), db: Session = De
             })
             
         except Exception as e:
+            db.rollback()
             # For partial failures, we might want to return an error for this specific file
             # For now, let's treat any failure as fatal for that file but continue others?
             # Or fail the whole request?
@@ -124,6 +132,8 @@ async def upload_contracts(files: List[UploadFile] = File(...), db: Session = De
 
     if not results:
          raise HTTPException(status_code=400, detail="No valid PDF files processed.")
+    if all("error" in result for result in results):
+        raise HTTPException(status_code=422, detail=results[0]["error"])
          
     return results
 
@@ -131,6 +141,8 @@ from .amendment import apply_amendment, process_batch_amendments
 
 @app.post("/contracts/{contract_id}/amend") # Keep same URL for ease but handle list
 async def amend_contract(contract_id: int, files: List[UploadFile] = File(...), db: Session = Depends(get_db)):
+    if db.get(ContractModel, contract_id) is None:
+        raise HTTPException(status_code=404, detail="Contract not found")
     # Validate files
     for file in files:
         if not file.filename.endswith(".pdf"):
@@ -164,22 +176,20 @@ async def amend_contract(contract_id: int, files: List[UploadFile] = File(...), 
             }
         }
     except ValueError as e:
-        raise HTTPException(status_code=404, detail=str(e))
+        db.rollback()
+        raise HTTPException(status_code=422, detail=str(e))
     except Exception as e:
         print(f"Error: {e}")
         raise HTTPException(status_code=500, detail=str(e))
 
 @app.get("/contracts")
 def list_contracts(db: Session = Depends(get_db)):
-    """List only unique restated agreements (contracts with amendments applied)."""
+    """List successfully parsed agreements, including originals without amendments."""
     contracts = db.query(ContractModel).all()
-    
-    # Filter to only include restated agreements
-    restated = [c for c in contracts if len(c.amendments) > 0]
     
     # Deduplicate by filename - keep only the most recent version (highest ID)
     unique_contracts = {}
-    for contract in restated:
+    for contract in contracts:
         filename = contract.filename
         if filename not in unique_contracts or contract.id > unique_contracts[filename].id:
             unique_contracts[filename] = contract
@@ -188,7 +198,7 @@ def list_contracts(db: Session = Depends(get_db)):
         "id": c.id, 
         "filename": c.filename, 
         "clause_count": len(c.clauses),
-        "is_amended": True,
+        "is_amended": bool(c.amendments),
         "amendment_count": len(c.amendments),
         # New fields for Mission 4 dashboard
         "counterparty": c.parties[0] if c.parties and len(c.parties) > 0 else None,
@@ -430,16 +440,16 @@ async def generate_restated(
 
     # Define clauses structure
     try:
-        clauses_data = parse_contract_with_gemini(original_bytes)
+        clauses_data = await run_in_threadpool(parse_contract_with_gemini, original_bytes)
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Failed to parse original: {str(e)}")
 
     # Extract metadata for the original contract (matching /upload behavior)
     from .gemini_parser import extract_parties_from_clauses, extract_contract_title, extract_original_date, generate_bullet_summary
-    parties = extract_parties_from_clauses(clauses_data)
-    agreement_type = extract_contract_title(clauses_data)
-    original_date = extract_original_date(clauses_data)
-    bullet_summary = generate_bullet_summary(clauses_data, [], parties)
+    parties = await run_in_threadpool(extract_parties_from_clauses, clauses_data)
+    agreement_type = await run_in_threadpool(extract_contract_title, clauses_data)
+    original_date = await run_in_threadpool(extract_original_date, clauses_data)
+    bullet_summary = await run_in_threadpool(generate_bullet_summary, clauses_data, [], parties)
 
     # Create Contract Record
     new_contract = ContractModel(
@@ -483,15 +493,15 @@ async def generate_restated(
                  )
                  
                  # Extract parties from clauses
-                 parties = extract_parties_from_clauses(new_contract.clauses)
+                 parties = await run_in_threadpool(extract_parties_from_clauses, new_contract.clauses)
                  
                  # Generate AI summary
                  amendment_info = [{"filename": a.filename, "date": a.upload_timestamp} for a in new_contract.amendments]
-                 ai_summary = generate_contract_summary(new_contract.clauses, amendment_info)
+                 ai_summary = await run_in_threadpool(generate_contract_summary, new_contract.clauses, amendment_info)
                  
                  # Extract agreement type and preamble
-                 agreement_type = extract_contract_title(new_contract.clauses)
-                 original_preamble = extract_preamble(new_contract.clauses)
+                 agreement_type = await run_in_threadpool(extract_contract_title, new_contract.clauses)
+                 original_preamble = await run_in_threadpool(extract_preamble, new_contract.clauses)
                  
                  # Store in database
                  new_contract.parties = parties

@@ -3,6 +3,7 @@ from sqlalchemy.orm import Session
 from .models import ContractModel, ClauseVersion, Amendment
 from .gemini_parser import generate_change_log, extract_amendment_metadata
 from .schemas import ChangeLogAction
+from starlette.concurrency import run_in_threadpool
 
 def apply_amendment(
     contract_id: int, 
@@ -25,6 +26,8 @@ def apply_amendment(
 
     # 1. Get Change Log from Gemini
     change_log = generate_change_log(original_json, amendment_pdf_bytes)
+    if not change_log:
+        raise ValueError("No applicable clause changes were identified in this amendment. The contract was not changed.")
 
     # 2. Save PDF to disk if not already saved
     if not file_path:
@@ -171,7 +174,7 @@ async def process_batch_amendments(contract_id: int, files: list, db: Session):
     for file in files:
         content = await file.read()
         await file.seek(0) # Reset for later reading
-        meta = extract_amendment_metadata(content)
+        meta = await run_in_threadpool(extract_amendment_metadata, content)
         files_with_meta.append({
             "file": file,
             "content": content,
@@ -189,8 +192,8 @@ async def process_batch_amendments(contract_id: int, files: list, db: Session):
     # 3. Apply sequentially
     for item in files_with_meta:
         print(f"Applying {item['meta'].title} (Date: {item['meta'].date})")
-        res = apply_amendment(
-            contract_id, 
+        res = await run_in_threadpool(
+            apply_amendment, contract_id,
             item['content'], 
             db, 
             filename=item['file'].filename, 
@@ -205,7 +208,7 @@ async def process_batch_amendments(contract_id: int, files: list, db: Session):
         from .gemini_parser import generate_bullet_summary, extract_parties_from_clauses
 
         # Re-extract parties in case amendments added or changed them
-        parties = extract_parties_from_clauses(contract.clauses)
+        parties = await run_in_threadpool(extract_parties_from_clauses, contract.clauses)
         if parties:  # Only update if we got valid parties
             contract.parties = parties
 
@@ -214,7 +217,7 @@ async def process_batch_amendments(contract_id: int, files: list, db: Session):
             for a in contract.amendments
         ]
         # Generate summary with party names
-        bullet_summary = generate_bullet_summary(contract.clauses, amendments_data, parties)
+        bullet_summary = await run_in_threadpool(generate_bullet_summary, contract.clauses, amendments_data, parties)
         contract.bullet_summary = bullet_summary
 
         from sqlalchemy.orm.attributes import flag_modified

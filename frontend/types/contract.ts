@@ -3,6 +3,7 @@ export interface Clause {
     header: string;
     text: string;
     page_number: number;
+    extraction_status?: 'ocr_only';
     type?: 'added' | 'modified';
     side_letter_affected?: boolean;
     side_letter_text?: string;

@@ -1,43 +1,15 @@
-from google import genai
-from google.genai import types
-import os
+from .llm import generate_structured
 import json
-import time
-import re
 from typing import List, Dict, Any
 from .schemas import ContractAnalysis, Clause
 from pydantic import BaseModel
+import logging
+import os
+import re
 
-# Configure Gemini
-api_key = os.getenv("GOOGLE_API_KEY")
-if not api_key:
-    raise ValueError("GOOGLE_API_KEY environment variable is required. Please set it in your .env file.")
-client = genai.Client(api_key=api_key)
+from .pdf_text import extract_pdf_text
 
-
-def _gemini_generate_with_retry(*, max_retries: int = 5, **kwargs):
-    """
-    Wrapper around client.models.generate_content that retries on 429
-    RESOURCE_EXHAUSTED errors with exponential backoff.
-    """
-    for attempt in range(max_retries):
-        try:
-            return client.models.generate_content(**kwargs)
-        except Exception as e:
-            error_str = str(e)
-            if "429" in error_str or "RESOURCE_EXHAUSTED" in error_str:
-                # Try to extract retry delay from the error message
-                delay_match = re.search(r'retryDelay.*?(\d+)', error_str)
-                if delay_match:
-                    wait_time = int(delay_match.group(1)) + 2
-                else:
-                    wait_time = min(15 * (2 ** attempt), 120)
-                print(f"Rate limited (attempt {attempt + 1}/{max_retries}). Waiting {wait_time}s...")
-                time.sleep(wait_time)
-            else:
-                raise  # Non-rate-limit error, propagate immediately
-    # Final attempt — let any exception propagate
-    return client.models.generate_content(**kwargs)
+logger = logging.getLogger("uvicorn.error")
 
 SYSTEM_PROMPT = """
 You are a specialized Legal Document Parser. Your task is to extract the structure of a contract from a PDF with absolute precision.
@@ -164,35 +136,35 @@ Rules:
 
 def parse_contract_with_gemini(pdf_bytes: bytes) -> List[Dict[str, Any]]:
     """
-    Parses a PDF contract using Gemini 2.5 Flash and returns a list of clauses.
+    Parses a PDF contract using the configured LLM provider and returns a list of clauses.
     """
     
-    # Create the content part for the PDF
-    # The SDK accepts bytes directly in the 'data' field for inline data
-    pdf_part = types.Part.from_bytes(data=pdf_bytes, mime_type="application/pdf")
+    # Bound output size for large documents; preserve original page markers in each part.
+    if os.getenv("LLM_PROVIDER", "gemini").strip().lower() == "openai":
+        text = extract_pdf_text(pdf_bytes)
+        from .document_parser import parse_document_text
+        return parse_document_text(text, SYSTEM_PROMPT, generate_structured)
+
+    pdf_part = pdf_bytes
     
     try:
-        response = _gemini_generate_with_retry(
-            model="models/gemini-2.5-flash",
+        response = generate_structured(
             contents=[pdf_part],
-            config=types.GenerateContentConfig(
-                system_instruction=SYSTEM_PROMPT,
-                response_mime_type="application/json",
-                response_schema=ContractAnalysis
-            )
+            system_instruction=SYSTEM_PROMPT,
+            response_schema=ContractAnalysis
         )
         
-        # The SDK automatically parses the JSON into the Pydantic model
-        if response.parsed:
+        # The provider validates the JSON against the Pydantic model.
+        if response:
             # Convert Pydantic models to list of dicts to maintain compatibility
             # with the rest of the app which expects list of dicts
-            return [clause.model_dump() for clause in response.parsed.clauses]
+            return [clause.model_dump() for clause in response.clauses]
             
         # Fallback if parsed is empty (unlikely with response_schema)
-        raise ValueError("Gemini returned empty response")
+        raise ValueError("LLM returned empty response")
         
     except Exception as e:
-        print(f"Error calling Gemini: {e}")
+        print(f"Error calling LLM: {e}")
         raise e
 
 from .schemas import ChangeLogItem, AmendmentMetadata
@@ -240,8 +212,13 @@ Return ONLY the JSON list of objects matching the schema.
 """
 
 def generate_change_log(original_clauses_json: List[Dict], amendment_pdf_bytes: bytes) -> List[ChangeLogItem]:
+    if os.getenv("LLM_PROVIDER", "gemini").strip().lower() == "openai":
+        from .amendment_parser import compare_amendment
+        return compare_amendment(
+            original_clauses_json, extract_pdf_text(amendment_pdf_bytes), AMENDMENT_PROMPT, generate_structured,
+        )
     
-    pdf_part = types.Part.from_bytes(data=amendment_pdf_bytes, mime_type="application/pdf")
+    pdf_part = amendment_pdf_bytes
     
     # Convert original JSON to string for the prompt
     original_context_part = f"ORIGINAL CONTRACT CLAUSES (JSON):\n{json.dumps(original_clauses_json, indent=2)}"
@@ -251,23 +228,19 @@ def generate_change_log(original_clauses_json: List[Dict], amendment_pdf_bytes: 
         class ChangeLog(BaseModel):
             changes: List[ChangeLogItem]
 
-        response = _gemini_generate_with_retry(
-            model="models/gemini-2.5-flash", 
+        response = generate_structured(
             contents=[original_context_part, pdf_part],
-            config=types.GenerateContentConfig(
-                system_instruction=AMENDMENT_PROMPT,
-                response_mime_type="application/json",
-                response_schema=ChangeLog
-            )
+            system_instruction=AMENDMENT_PROMPT,
+            response_schema=ChangeLog
         )
         
-        if response.parsed:
-            return response.parsed.changes
+        if response:
+            return response.changes
             
-        raise ValueError("Gemini returned empty response for amendment")
+        raise ValueError("LLM returned empty response for amendment")
 
     except Exception as e:
-        print(f"Error calling Gemini for Amendment: {e}")
+        print(f"Error calling LLM for Amendment: {e}")
         raise e
 
 METADATA_PROMPT = """
@@ -278,22 +251,24 @@ Format the date as YYYY-MM-DD if possible, otherwise keep the string as found.
 """
 
 def extract_amendment_metadata(pdf_bytes: bytes) -> AmendmentMetadata:
-    pdf_part = types.Part.from_bytes(data=pdf_bytes, mime_type="application/pdf")
+    pdf_part = pdf_bytes
+    if os.getenv("LLM_PROVIDER", "gemini").strip().lower() == "openai":
+        # Titles and effective/signature dates are normally at the document boundaries.
+        text = extract_pdf_text(pdf_bytes)
+        pdf_part = text if len(text) <= 24000 else text[:12000] + "\n[Middle omitted for metadata only]\n" + text[-12000:]
     try:
-        response = _gemini_generate_with_retry(
-            model="models/gemini-2.5-flash",
+        response = generate_structured(
             contents=[pdf_part],
-            config=types.GenerateContentConfig(
-                system_instruction=METADATA_PROMPT,
-                response_mime_type="application/json",
-                response_schema=AmendmentMetadata
-            )
+            system_instruction=METADATA_PROMPT,
+            response_schema=AmendmentMetadata
         )
-        if response.parsed:
-            return response.parsed
+        if response:
+            return response
         raise ValueError("Empty metadata response")
     except Exception as e:
         print(f"Metadata extraction error: {e}")
+        if os.getenv("LLM_PROVIDER", "gemini").strip().lower() == "openai":
+            raise
         # Fallback
         return AmendmentMetadata(title="Unknown Amendment", date="0000-00-00")
 
@@ -325,17 +300,13 @@ AMENDMENT HISTORY:
 {json.dumps(amendments, indent=2)}
 """
     try:
-        response = _gemini_generate_with_retry(
-            model="models/gemini-2.5-flash",
+        response = generate_structured(
             contents=[context],
-            config=types.GenerateContentConfig(
-                system_instruction=SUMMARY_PROMPT,
-                response_mime_type="application/json",
-                response_schema=SummaryResponse
-            )
+            system_instruction=SUMMARY_PROMPT,
+            response_schema=SummaryResponse
         )
-        if response.parsed:
-            return response.parsed.summary
+        if response:
+            return response.summary
         return "Summary generation failed."
     except Exception as e:
         print(f"Summary generation error: {e}")
@@ -376,17 +347,13 @@ def extract_parties_from_clauses(clauses: List[Dict]) -> List[str]:
         return []
     
     try:
-        response = _gemini_generate_with_retry(
-            model="models/gemini-2.5-flash",
+        response = generate_structured(
             contents=[f"Contract text:\n{preamble_text}"],
-            config=types.GenerateContentConfig(
-                system_instruction=PARTIES_PROMPT,
-                response_mime_type="application/json",
-                response_schema=PartiesResponse
-            )
+            system_instruction=PARTIES_PROMPT,
+            response_schema=PartiesResponse
         )
-        if response.parsed:
-            return response.parsed.parties
+        if response:
+            return response.parties
         return []
     except Exception as e:
         print(f"Party extraction error: {e}")
@@ -427,17 +394,13 @@ def extract_contract_title(clauses: List[Dict]) -> str:
         return "Agreement"
     
     try:
-        response = _gemini_generate_with_retry(
-            model="models/gemini-2.5-flash",
+        response = generate_structured(
             contents=[f"Contract text:\n{text[:500]}"],  # First 500 chars
-            config=types.GenerateContentConfig(
-                system_instruction=TITLE_PROMPT,
-                response_mime_type="application/json",
-                response_schema=TitleResponse
-            )
+            system_instruction=TITLE_PROMPT,
+            response_schema=TitleResponse
         )
-        if response.parsed:
-            return response.parsed.agreement_type
+        if response:
+            return response.agreement_type
         return "Agreement"
     except Exception as e:
         print(f"Title extraction error: {e}")
@@ -469,17 +432,13 @@ def extract_preamble(clauses: List[Dict]) -> str:
     if clauses:
         first_text = clauses[0].get('text', '')
         try:
-            response = _gemini_generate_with_retry(
-                model="models/gemini-2.5-flash",
+            response = generate_structured(
                 contents=[f"Contract text:\n{first_text}"],
-                config=types.GenerateContentConfig(
-                    system_instruction=PREAMBLE_PROMPT,
-                    response_mime_type="application/json",
-                    response_schema=PreambleResponse
-                )
+                system_instruction=PREAMBLE_PROMPT,
+                response_schema=PreambleResponse
             )
-            if response.parsed:
-                return response.parsed.preamble
+            if response:
+                return response.preamble
         except Exception as e:
             print(f"Preamble extraction error: {e}")
     
@@ -539,17 +498,13 @@ DOCUMENTS ({len(formal_amendments)} formal amendments, {len(side_letters)} side 
 """
     
     try:
-        response = _gemini_generate_with_retry(
-            model="models/gemini-2.5-flash",
+        response = generate_structured(
             contents=[context],
-            config=types.GenerateContentConfig(
-                system_instruction=BULLET_SUMMARY_PROMPT,
-                response_mime_type="application/json",
-                response_schema=BulletSummaryResponse
-            )
+            system_instruction=BULLET_SUMMARY_PROMPT,
+            response_schema=BulletSummaryResponse
         )
-        if response.parsed:
-            return response.parsed.bullets[:3]  # Ensure max 3 bullets
+        if response:
+            return response.bullets[:3]  # Ensure max 3 bullets
         return ["Summary not available"]
     except Exception as e:
         print(f"Bullet summary generation error: {e}")
@@ -582,17 +537,13 @@ def extract_original_date(clauses: List[Dict]) -> str | None:
         return None
     
     try:
-        response = _gemini_generate_with_retry(
-            model="models/gemini-2.5-flash",
+        response = generate_structured(
             contents=[f"Contract text:\n{text[:1000]}"],
-            config=types.GenerateContentConfig(
-                system_instruction=DATE_PROMPT,
-                response_mime_type="application/json",
-                response_schema=DateResponse
-            )
+            system_instruction=DATE_PROMPT,
+            response_schema=DateResponse
         )
-        if response.parsed:
-            return response.parsed.date
+        if response:
+            return response.date
         return None
     except Exception as e:
         print(f"Date extraction error: {e}")

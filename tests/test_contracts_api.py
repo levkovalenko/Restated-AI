@@ -13,15 +13,16 @@ def test_list_contracts_empty(client):
     assert response.json() == []
 
 
-def test_list_contracts_excludes_unamended(client, db):
-    """Contracts without amendments are NOT included in the listing."""
+def test_list_contracts_includes_unamended(client, db):
+    """An original uploaded without amendments remains visible."""
     contract = ContractModel(filename="original_only.pdf", clauses=[])
     db.add(contract)
     db.commit()
 
     response = client.get("/contracts")
     assert response.status_code == 200
-    assert len(response.json()) == 0
+    assert len(response.json()) == 1
+    assert response.json()[0]["is_amended"] is False
 
 
 def test_list_contracts_includes_amended(client, db):

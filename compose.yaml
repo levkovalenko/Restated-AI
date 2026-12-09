@@ -1,0 +1,57 @@
+services:
+  backend:
+    build: .
+    ports:
+      - "127.0.0.1:${BACKEND_PORT:-8000}:8000"
+    environment:
+      LLM_PROVIDER: ${LLM_PROVIDER:-openai}
+      LLM_BASE_URL: ${LLM_BASE_URL:-}
+      LLM_ENDPOINT: ${LLM_ENDPOINT:-/v1/chat/completions}
+      LLM_API_KEY: ${LLM_API_KEY:-}
+      LLM_MODEL: ${LLM_MODEL:-}
+      LLM_TIMEOUT_SECONDS: ${LLM_TIMEOUT_SECONDS:-300}
+      LLM_MAX_TOKENS: ${LLM_MAX_TOKENS:-8192}
+      LLM_DOCUMENT_CHUNK_CHARS: ${LLM_DOCUMENT_CHUNK_CHARS:-12000}
+      LLM_AMENDMENT_CONTEXT_CHARS: ${LLM_AMENDMENT_CONTEXT_CHARS:-48000}
+      LLM_CACHE_DIR: /srv/data/llm
+      OCR_LANGUAGES: ${OCR_LANGUAGES:-rus+eng}
+      OCR_DPI: ${OCR_DPI:-200}
+      OCR_PAGE_TIMEOUT_SECONDS: ${OCR_PAGE_TIMEOUT_SECONDS:-120}
+      OCR_CACHE_DIR: /srv/data/ocr
+      GOOGLE_API_KEY: ${GOOGLE_API_KEY:-}
+      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:3000}
+      DATABASE_URL: sqlite:////srv/data/contracts.db
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - database:/srv/data
+      - uploads:/srv/app/static/uploads
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=5)"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 20s
+    restart: unless-stopped
+
+  frontend:
+    build:
+      context: ./frontend
+      args:
+        NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-http://localhost:8000}
+    ports:
+      - "127.0.0.1:${FRONTEND_PORT:-3000}:3000"
+    depends_on:
+      backend:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 20s
+    restart: unless-stopped
+
+volumes:
+  database:
+  uploads:

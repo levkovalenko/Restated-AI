@@ -2,6 +2,11 @@ import { Contract, ClauseHistory, ContractListItem } from '@/types/contract';
 
 const API_BASE_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000';
 
+async function responseError(response: Response, fallback: string): Promise<Error> {
+    const body = await response.json().catch(() => null);
+    return new Error(typeof body?.detail === 'string' ? body.detail : fallback);
+}
+
 export async function fetchContracts(): Promise<ContractListItem[]> {
     const response = await fetch(`${API_BASE_URL}/contracts`);
     if (!response.ok) {
@@ -45,10 +50,14 @@ export async function uploadContract(file: File): Promise<any> {
     });
 
     if (!response.ok) {
-        throw new Error('Failed to upload contract');
+        throw await responseError(response, 'Failed to upload contract');
     }
 
-    return response.json();
+    const result = await response.json();
+    if (!Array.isArray(result) || !result[0]?.id || result[0]?.error) {
+        throw new Error(result?.[0]?.error || 'The server did not return a processed contract.');
+    }
+    return result;
 }
 
 export async function amendContract(contractId: number, files: File[]): Promise<any> {
@@ -63,7 +72,7 @@ export async function amendContract(contractId: number, files: File[]): Promise<
     });
 
     if (!response.ok) {
-        throw new Error('Failed to amend contract');
+        throw await responseError(response, 'Failed to amend contract');
     }
 
     return response.json();

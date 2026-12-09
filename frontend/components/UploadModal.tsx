@@ -45,14 +45,18 @@ export default function UploadModal({ isOpen, onClose, onSuccess }: UploadModalP
             setStep('amendments');
         } catch (err) {
             console.error(err);
-            setError('Failed to upload original contract.');
+            setError(err instanceof Error ? err.message : 'Failed to upload original contract.');
         } finally {
             setIsUploading(false);
         }
     };
 
     const handleAmendmentsUpload = async () => {
-        if (!contractId || amendmentFiles.length === 0) {
+        if (!contractId) {
+            setError('Upload and process the original contract first.');
+            return;
+        }
+        if (amendmentFiles.length === 0) {
             // If no amendments, just finish
             setStep('success');
             onSuccess();
@@ -67,7 +71,7 @@ export default function UploadModal({ isOpen, onClose, onSuccess }: UploadModalP
             onSuccess();
         } catch (err) {
             console.error(err);
-            setError('Failed to apply amendments.');
+            setError(err instanceof Error ? err.message : 'Failed to apply amendments.');
             setStep('amendments'); // Go back to allow retry
         } finally {
             setIsUploading(false);
@@ -169,8 +173,13 @@ export default function UploadModal({ isOpen, onClose, onSuccess }: UploadModalP
                                 onClick={handleOriginalUpload}
                                 className="w-full bg-blue-600 hover:bg-blue-700 disabled:bg-gray-200 text-white font-black py-5 rounded-2xl shadow-xl shadow-blue-200 transition-all flex items-center justify-center gap-2"
                             >
-                                {isUploading ? 'Uploading...' : 'Continue to Amendments \u2192'}
+                                {isUploading ? 'Recognizing and analyzing PDF...' : 'Continue to Amendments \u2192'}
                             </button>
+                            {isUploading && (
+                                <p className="text-sm text-gray-500 text-center" role="status">
+                                    Scanned pages are recognized automatically. Large PDFs can take several minutes. Keep this window open.
+                                </p>
+                            )}
                         </div>
                     )}
 
